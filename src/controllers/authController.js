@@ -1,67 +1,84 @@
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
-const db = require('../config/db'); 
 const pool = require('../config/db');
 
-// Endpoint: Registro con Consentimiento
-exports.registrarUsuario = async (req, res) => {
+// ==========================================
+// MÓDULO 0: AUTENTICACIÓN Y CONSENTIMIENTO
+// ==========================================
+
+const registrarUsuario = async (req, res) => {
     const { nombre, email, password, rol, acepto_terminos, version_aviso } = req.body;
 
     if (!acepto_terminos) {
         return res.status(400).json({ error: 'Debe aceptar el aviso de privacidad.' });
     }
 
+    if (!nombre || !email || !password) {
+        return res.status(400).json({ error: 'Todos los campos son obligatorios.' });
+    }
+
+    const connection = await pool.getConnection();
+
     try {
         const passwordHash = await bcrypt.hash(password, 10);
-        
-        // Iniciar transacción en MariaDB
-        await db.query('BEGIN');
-        
-        const [userResult] = await db.query(
+
+        await connection.beginTransaction();
+
+        const [userResult] = await connection.execute(
             'INSERT INTO usuarios (nombre, email, password_hash, rol) VALUES (?, ?, ?, ?)',
-            [nombre, email, passwordHash, rol || 'Cajero']
-        );
-        
-        await db.query(
-            'INSERT INTO consentimientodatos (id_usuario, aviso_privacidad_version, acepto_terminos) VALUES (?, ?, ?)',
-            [userResult.insertId, version_aviso, acepto_terminos]
+            [String(nombre).trim(), String(email).trim(), passwordHash, rol || 'Cajero']
         );
 
-        await db.query('COMMIT');
+        await connection.execute(
+            'INSERT INTO consentimientodatos (id_usuario, aviso_privacidad_version, acepto_terminos) VALUES (?, ?, ?)',
+            [userResult.insertId, version_aviso || 'v1.0', acepto_terminos ? 1 : 0]
+        );
+
+        await connection.commit();
         res.status(201).json({ mensaje: 'Usuario registrado y consentimiento guardado exitosamente.' });
     } catch (error) {
-        await db.query('ROLLBACK');
-        console.log("ERROR:", error); 
+        await connection.rollback();
+        if (error.code === 'ER_DUP_ENTRY') {
+            return res.status(409).json({ error: 'El correo electrónico ya está registrado.' });
+        }
+        console.error('ERROR EN REGISTRO:', error);
         res.status(500).json({ error: 'Error en el registro del usuario.' });
+    } finally {
+        connection.release();
     }
 };
 
-// Endpoint: Login
-exports.login = async (req, res) => {
+const login = async (req, res) => {
     const { email, password } = req.body;
 
+    if (!email || !password) {
+        return res.status(400).json({ error: 'Ingrese correo y contraseña.' });
+    }
+
     try {
-        const [users] = await db.query('SELECT * FROM usuarios WHERE email = ?', [email]);
+        const [users] = await pool.execute(
+            'SELECT * FROM usuarios WHERE email = ?',
+            [String(email).trim()]
+        );
         if (users.length === 0) return res.status(401).json({ error: 'Credenciales inválidas' });
 
         const usuario = users[0];
         const validPassword = await bcrypt.compare(password, usuario.password_hash);
         if (!validPassword) return res.status(401).json({ error: 'Credenciales inválidas' });
 
-        // Generación del token para mantener la sesión del Cajero sin estado en el servidor[cite: 4, 5]
         const token = jwt.sign(
-            { id: usuario.id_usuario, rol: usuario.rol }, 
-            process.env.JWT_SECRET, 
+            { id: usuario.id_usuario, id_usuario: usuario.id_usuario, rol: usuario.rol },
+            process.env.JWT_SECRET,
             { expiresIn: '8h' }
         );
 
         res.json({ mensaje: 'Login exitoso', token, rol: usuario.rol });
     } catch (error) {
-        await db.query('ROLLBACK');
-        console.log("ERROR:", error); 
+        console.error('ERROR EN LOGIN:', error);
         res.status(500).json({ error: 'Error en el inicio de sesión.' });
     }
 };
+
 // ==========================================
 // MÓDULO 1: INVENTARIO (PRODUCTOS)
 // ==========================================
@@ -81,13 +98,11 @@ const obtenerProductos = async (req, res) => {
 const buscarProductoPorCodigo = async (req, res) => {
     const { codigo } = req.params;
 
-    // Validación básica de longitud y caracteres permitidos
     if (!codigo || codigo.length > 50 || !/^[a-zA-Z0-9-_]+$/.test(codigo)) {
         return res.status(400).json({ error: 'Código de barras inválido.' });
     }
 
     try {
-        // Consulta parametrizada: inmunidad total contra SQL Injection
         const [rows] = await pool.execute(
             'SELECT id_producto, codigo_barras, nombre, descripcion, precio, stock FROM productos WHERE codigo_barras = ?',
             [codigo]
@@ -107,7 +122,6 @@ const buscarProductoPorCodigo = async (req, res) => {
 const crearProducto = async (req, res) => {
     const { codigo_barras, nombre, descripcion, precio, stock } = req.body;
 
-    // Sanitización y validación estricta de tipos
     if (!codigo_barras || !nombre || isNaN(precio) || Number(precio) <= 0 || isNaN(stock) || Number(stock) < 0) {
         return res.status(400).json({ error: 'Datos de producto inválidos o incompletos.' });
     }
@@ -187,7 +201,6 @@ const crearCliente = async (req, res) => {
 
 const registrarVenta = async (req, res) => {
     const { id_cliente, metodo_pago, tipo_cambio_usd, items } = req.body;
-    // Extraemos el id_usuario del token JWT verificado (nunca del body)
     const id_usuario = req.user.id_usuario || req.user.id;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -202,7 +215,6 @@ const registrarVenta = async (req, res) => {
         let totalMXN = 0;
         const detallesProcesados = [];
 
-        // 1. Validar stock y calcular precios reales desde la BD (evita manipulación de precios)
         for (const item of items) {
             const idProd = parseInt(item.id_producto, 10);
             const cantidad = parseInt(item.cantidad, 10);
@@ -240,9 +252,8 @@ const registrarVenta = async (req, res) => {
 
         const tasa = Number(tipo_cambio_usd);
         const totalUSD = !isNaN(tasa) && tasa > 0 ? Number((totalMXN / tasa).toFixed(2)) : null;
-        const clienteFinal = id_cliente ? parseInt(id_cliente, 10) : 1; // 1 = Público General
+        const clienteFinal = id_cliente ? parseInt(id_cliente, 10) : 1;
 
-        // 2. Insertar cabecera de venta
         const [ventaResult] = await connection.execute(
             'INSERT INTO ventas (id_usuario, id_cliente, total_mxn, total_usd, metodo_pago) VALUES (?, ?, ?, ?, ?)',
             [id_usuario, clienteFinal, totalMXN.toFixed(2), totalUSD, metodo_pago || 'Efectivo']
@@ -250,7 +261,6 @@ const registrarVenta = async (req, res) => {
 
         const idVenta = ventaResult.insertId;
 
-        // 3. Insertar detalles y descontar inventario de forma atómica
         for (const det of detallesProcesados) {
             await connection.execute(
                 'INSERT INTO detalle_ventas (id_venta, id_producto, cantidad, precio_unitario, subtotal) VALUES (?, ?, ?, ?, ?)',
@@ -303,7 +313,10 @@ const obtenerHistorialVentas = async (req, res) => {
     }
 };
 
+// Exportación única de las 9 funciones
 module.exports = {
+    registrarUsuario,
+    login,
     obtenerProductos,
     buscarProductoPorCodigo,
     crearProducto,
