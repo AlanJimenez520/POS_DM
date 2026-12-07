@@ -1,10 +1,12 @@
 const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
+const helmet = require('helmet');
 
 const authRoutes = require('./routes/authRoutes');
 
 const app = express();
+app.use(helmet());
 
 // Middlewares
 app.use(cors());
