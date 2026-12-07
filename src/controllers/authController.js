@@ -313,12 +313,69 @@ const obtenerHistorialVentas = async (req, res) => {
     }
 };
 
+const actualizarStock = async (req, res) => {
+    const idProducto = parseInt(req.params.id, 10);
+    const cantidadAgregar = parseInt(req.body.cantidad, 10);
+
+    if (isNaN(idProducto) || idProducto <= 0 || isNaN(cantidadAgregar) || cantidadAgregar <= 0) {
+        return res.status(400).json({ error: 'ID de producto o cantidad inválida.' });
+    }
+
+    try {
+        const [result] = await pool.execute(
+            'UPDATE productos SET stock = stock + ? WHERE id_producto = ?',
+            [cantidadAgregar, idProducto]
+        );
+
+        if (result.affectedRows === 0) {
+            return res.status(404).json({ error: 'Producto no encontrado.' });
+        }
+
+        res.json({ mensaje: 'Stock actualizado correctamente.' });
+    } catch (error) {
+        console.error('Error al actualizar stock:', error);
+        res.status(500).json({ error: 'Error interno al actualizar el stock.' });
+    }
+};
+
+const eliminarProducto = async (req, res) => {
+    const idProducto = parseInt(req.params.id, 10);
+
+    if (isNaN(idProducto) || idProducto <= 0) {
+        return res.status(400).json({ error: 'ID de producto inválido.' });
+    }
+
+    try {
+        const [result] = await pool.execute(
+            'DELETE FROM productos WHERE id_producto = ?',
+            [idProducto]
+        );
+
+        if (result.affectedRows === 0) {
+            return res.status(404).json({ error: 'Producto no encontrado.' });
+        }
+
+        res.json({ mensaje: 'Producto eliminado correctamente.' });
+    } catch (error) {
+        // Protege la integridad referencial si el producto ya aparece en tickets históricos
+        if (error.code === 'ER_ROW_IS_REFERENCED_2' || error.errno === 1451) {
+            return res.status(409).json({
+                error: 'No se puede eliminar este producto porque ya tiene ventas registradas en el historial.'
+            });
+        }
+        console.error('Error al eliminar producto:', error);
+        res.status(500).json({ error: 'Error interno al eliminar el producto.' });
+    }
+};
+
 // Exportación única de las 9 funciones
 module.exports = {
     registrarUsuario,
-    login,
+    login,  
     obtenerProductos,
     buscarProductoPorCodigo,
+    actualizarStock,
+    eliminarProducto,
     crearProducto,
     obtenerClientes,
     crearCliente,
