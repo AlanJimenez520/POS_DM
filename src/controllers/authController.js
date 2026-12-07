@@ -1,6 +1,6 @@
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
-const db = require('../config/db'); // Tu conexión a MariaDB
+const db = require('../config/db'); 
 const pool = require('../config/db');
 
 // Endpoint: Registro con Consentimiento

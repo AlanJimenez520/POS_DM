@@ -10,7 +10,7 @@ const {
     crearCliente,
     registrarVenta,
     obtenerHistorialVentas
-} = require('../controllers/posController');
+} = require('../controllers/authController');
 
 // Endpoints de registro y login
 router.post('/register', authController.registrarUsuario);
