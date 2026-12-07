@@ -28,8 +28,3 @@ router.post('/ventas', verificarToken, registrarVenta);
 router.get('/ventas', verificarToken, obtenerHistorialVentas);
 
 module.exports = router;
-
-
-module.exports = router;
-
-
